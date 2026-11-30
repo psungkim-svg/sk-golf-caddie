@@ -1,65 +1,41 @@
-/* SK-골프캐디 v2.0 오프라인 서비스 워커 */
-const CACHE_NAME = "sk-golf-caddie-v2.7";
-const FILES = [
-  "./",
-  "./index.html",
-  "./manifest.webmanifest",
-  "./icon-192.png",
-  "./icon-512.png"
-];
-
-self.addEventListener("install", function (e) {
-  e.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(function (cache) { return cache.addAll(FILES); })
-      .then(function () { return self.skipWaiting(); })
-  );
+'use strict';
+// Release checklist: change this version, app.js APP_VERSION and version.json together.
+const VERSION = '1.4.3';
+const PREFIX = 'haru-calendar-';
+const CACHE = PREFIX + VERSION;
+const FILES = ['./','./index.html','./style.css','./app.js','./manifest.json','./icon-192.png','./icon-512.png'];
+self.addEventListener('install',event=>{
+  event.waitUntil((async()=>{
+    const cache=await caches.open(CACHE);
+    try {
+      const response=await fetch(new URL('./version.json',self.registration.scope),{cache:'no-store'});
+      if(!response.ok || (await response.json()).version!==VERSION) throw new Error('Release files are not synchronized');
+      // Fetch fresh files to prevent mixing old HTTP-cache assets with a new release.
+      await cache.addAll(FILES.map(path=>new Request(new URL(path,self.registration.scope),{cache:'reload'})));
+    } catch(error) { await caches.delete(CACHE); throw error; }
+    // Updates wait for the user's explicit approval. Initial installs activate normally.
+  })());
 });
-
-self.addEventListener("activate", function (e) {
-  e.waitUntil(
-    caches.keys().then(function (keys) {
-      return Promise.all(keys.map(function (k) {
-        if (k !== CACHE_NAME) return caches.delete(k);
-      }));
-    }).then(function () { return self.clients.claim(); })
-  );
+self.addEventListener('activate',event=>{
+  event.waitUntil((async()=>{
+    for(const name of await caches.keys()) if(name.startsWith(PREFIX)&&name!==CACHE) await caches.delete(name);
+    await self.clients.claim();
+  })());
 });
-
-self.addEventListener("fetch", function (e) {
-  const url = new URL(e.request.url);
-  if (e.request.method !== "GET" || url.origin !== location.origin) return;
-
-  const isPage = e.request.mode === "navigate" ||
-    url.pathname.endsWith("index.html") ||
-    url.pathname.endsWith("/sw.js") ||
-    url.pathname.endsWith("/");
-
-  if (isPage) {
-    e.respondWith(
-      fetch(e.request).then(function (res) {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then(function (c) { c.put(e.request, copy); });
-        }
-        return res;
-      }).catch(function () {
-        return caches.match(e.request).then(function (m) {
-          return m || caches.match("./index.html");
-        });
-      })
-    );
-  } else {
-    e.respondWith(
-      caches.match(e.request).then(function (m) {
-        return m || fetch(e.request).then(function (res) {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then(function (c) { c.put(e.request, copy); });
-          }
-          return res;
-        });
-      })
-    );
-  }
+self.addEventListener('message',event=>{
+  if(event.data?.type==='GET_VERSION') event.ports[0]?.postMessage({version:VERSION});
+  if(event.data?.type==='SKIP_WAITING') self.skipWaiting();
+});
+self.addEventListener('fetch',event=>{
+  const url=new URL(event.request.url);
+  if(event.request.method!=='GET'||url.origin!==self.location.origin) return;
+  // Version checks must never be served from the application cache.
+  if(url.pathname.endsWith('/version.json')||url.pathname.endsWith('/sw.js')) return;
+  const allowed=FILES.map(path=>new URL(path,self.registration.scope).pathname);
+  if(event.request.mode!=='navigate'&&!allowed.includes(url.pathname)) return;
+  event.respondWith((async()=>{
+    const cache=await caches.open(CACHE);
+    const cached=event.request.mode==='navigate' ? await cache.match(new URL('./index.html',self.registration.scope)) : await cache.match(event.request,{ignoreSearch:true});
+    return cached || fetch(event.request);
+  })());
 });
